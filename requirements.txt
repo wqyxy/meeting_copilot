@@ -1,0 +1,7 @@
+PySide6
+faster-whisper
+PyAudioWPatch
+openai
+python-dotenv
+numpy
+opencc-python-reimplemented

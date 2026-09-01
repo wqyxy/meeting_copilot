@@ -1,0 +1,30 @@
+.env
+.env.*
+!.env.example
+.venv/
+.uv-cache/
+meetings/
+__pycache__/
+vendor/
+models/
+
+# Python build, test, and tooling artifacts
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Downloaded runtime binaries and archives
+runtime/
+
+# Local editor and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
