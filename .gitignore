@@ -4,6 +4,9 @@
 .venv/
 .uv-cache/
 meetings/
+background.md
+background.md.tmp
+background.md.*.tmp
 __pycache__/
 vendor/
 models/
