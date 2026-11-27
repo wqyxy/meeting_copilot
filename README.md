@@ -8,12 +8,26 @@ Meeting artifacts also include `transcript.md`, `summary.md`, and the latest cop
 
 ## Start
 
-1. Copy `.env.example` to `.env` and fill `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL`.
-2. Double-click `start.bat`.
+1. Double-click `start.bat`.
+2. 打开「详情」→「会议设置」→「AI 模型」，填写服务地址、API 密钥和模型 ID，然后点击「保存」。
 3. 点击“开始”，再正常打开腾讯会议。需要临时停止采集时点击“暂停”。在“详情” → “会议设置”点击“结束会议”，保存记录并生成总结。
 4. Use headphones where possible.
 
 Run `.venv\Scripts\python.exe main.py --diagnose` to print the selected audio devices without revealing the API key.
+
+## AI 模型配置
+
+实时提示和会后总结共用同一个 OpenAI 兼容 Chat Completions 模型。
+
+- **API 地址**填写服务提供的基础地址，包括所需的路径前缀，例如 `http://localhost:11434/v1`。留空时使用 OpenAI 的官方地址。粘贴带 `/chat/completions` 的完整地址也可以。
+- **API 密钥**填写服务提供的密钥。无需认证的自定义服务可以留空。
+- **模型 ID**填写服务端提供的完整标识。
+
+点击「测试连接」可用当前填写的配置发送一条简短的模型请求。对话框会显示模型是否返回文本，或提示检查地址、密钥和模型 ID。测试内容只有固定的测试语句，配置仍需点击「保存」才会生效。
+
+保存后立即生效，重启后自动恢复。会中切换时，正在分析的转写会用新配置重新提交。设置保存在应用目录的 `ai-model.json`，其中密钥以明文存储，文件已加入 Git 忽略。
+
+也可在 `.env` 中配置 `AI_BASE_URL`、`AI_API_KEY` 和 `AI_MODEL`，应用内保存的配置优先。仅在服务支持 `reasoning_effort` 时设置 `AI_REASONING_EFFORT`，留空或填 `none` 会省略此参数。
 
 ## 小窗与详情抽屉
 

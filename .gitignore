@@ -1,6 +1,8 @@
 .env
 .env.*
 !.env.example
+ai-model.json
+ai-model.json.*.tmp
 .venv/
 .uv-cache/
 meetings/

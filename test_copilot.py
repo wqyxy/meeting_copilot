@@ -104,7 +104,7 @@ class CopilotUiTests(unittest.TestCase):
 
         settings = QSettings(str(self.root / "window.ini"), QSettings.IniFormat)
         window = self.MainWindow(
-            self.Config(api_key="test" if configured else "", model="test" if configured else "", ai_interval=3600),
+            self.Config(api_key="test" if configured else "", base_url="", model="test" if configured else "", ai_interval=3600),
             settings=settings,
         )
         self.addCleanup(self.close_window, window)
@@ -562,7 +562,7 @@ class CopilotUiTests(unittest.TestCase):
         window.ai_busy = True
         window.pause_meeting()
         window.apply_background("新背景")
-        window.finish_ai(window.meeting_session_id, 0, self.result("旧结果"), 1)
+        window.finish_ai(window.meeting_session_id, 0, self.result("旧结果"), 1, window.ai)
         self.assertFalse(window.ai_busy)
         self.assertTrue(window.pending_ai)
         self.assertNotIn("旧结果", window.action_body.text())
@@ -593,8 +593,8 @@ class CopilotUiTests(unittest.TestCase):
         self.assertEqual((window.meeting_dir / "background.md").read_text(encoding="utf-8"), "下一场背景")
         self.assertEqual(window.entries, [])
         window.ai_busy = True
-        window.finish_ai(old_session, old_revision, self.result("旧会议结果"), 1)
-        window.finish_ai(old_session, old_revision, None, 1)
+        window.finish_ai(old_session, old_revision, self.result("旧会议结果"), 1, window.ai)
+        window.finish_ai(old_session, old_revision, None, 1, window.ai)
         self.assertTrue(window.ai_busy)
         self.assertEqual(window.last_analyzed_count, 0)
         self.assertNotIn("旧会议结果", window.action_body.text())
@@ -610,9 +610,9 @@ class CopilotUiTests(unittest.TestCase):
 
         with patch("main.threading.Thread") as worker:
             self.assertTrue(window.apply_background("仅供本场的新背景", meeting_only=True))
-            session, count, _, _, _, _, revision = worker.call_args.kwargs["args"]
+            session, count, _, _, _, _, revision, ai = worker.call_args.kwargs["args"]
             window.stop_meeting()
-        window.finish_ai(session, revision, self.result("结束后返回的建议"), count)
+        window.finish_ai(session, revision, self.result("结束后返回的建议"), count, ai)
 
         saved = json.loads(archive.read_text(encoding="utf-8"))
         self.assertEqual(saved["status"], "pending")
@@ -719,6 +719,123 @@ class CopilotUiTests(unittest.TestCase):
             client.summarize("会议转写")
             create.return_value.choices[0].message.content = json.dumps(self.result().to_dict(), ensure_ascii=False)
             client.copilot(MeetingContext(), "", "会议转写")
+
+    def test_compatible_api_request_uses_provider_path_and_model(self):
+        import httpx
+        from main import AIClient, OpenAI
+
+        calls = []
+
+        def handle(request):
+            calls.append(request)
+            content = json.dumps(self.result().to_dict(), ensure_ascii=False) if len(calls) == 1 else "# Meeting Summary"
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+            with patch("main.OpenAI", side_effect=lambda **kwargs: OpenAI(http_client=transport, **kwargs)):
+                local = AIClient(self.Config(base_url="http://localhost:11434/v1/chat/completions/", api_key="",
+                                             model="local/model:tag", reasoning_effort="none"))
+                self.assertTrue(local.configured)
+                self.assertEqual(local.copilot(MeetingContext(), "", "转写").display.headline, "新建议")
+                hosted = AIClient(self.Config(base_url="https://provider.example/api/v1", api_key="test-key",
+                                              model="hosted-model", reasoning_effort="low"))
+                self.assertEqual(hosted.summarize("转写"), "# Meeting Summary")
+
+        local_request, hosted_request = calls
+        self.assertEqual(str(local_request.url), "http://localhost:11434/v1/chat/completions")
+        self.assertNotIn("Authorization", local_request.headers)
+        local_body = json.loads(local_request.content)
+        self.assertEqual(set(local_body), {"model", "messages"})
+        self.assertEqual(local_body["model"], "local/model:tag")
+        self.assertEqual(str(hosted_request.url), "https://provider.example/api/v1/chat/completions")
+        self.assertEqual(hosted_request.headers["Authorization"], "Bearer test-key")
+        hosted_body = json.loads(hosted_request.content)
+        self.assertEqual(hosted_body["model"], "hosted-model")
+        self.assertEqual(hosted_body["reasoning_effort"], "low")
+
+    def test_model_settings_persist_and_replace_in_flight_analysis(self):
+        from main import AIClient, AIModelDialog
+        from PySide6.QtWidgets import QLineEdit
+
+        window = self.running_window()
+        old_ai = window.ai
+        with patch("main.threading.Thread"):
+            window.maybe_update_ai()
+        self.assertTrue(window.ai_busy)
+
+        def edit(dialog):
+            self.assertEqual(dialog.api_key.echoMode(), QLineEdit.Password)
+            dialog.base_url.setText("invalid-url")
+            dialog.model.setText("local-model")
+            dialog.api_key.clear()
+            dialog.save_button.click()
+            self.assertIn("HTTP", dialog.error.text())
+            self.assertFalse(window.ai_settings_path.exists())
+            self.assertIs(window.ai, old_ai)
+            dialog.base_url.setText("http://localhost:11434/v1/")
+            dialog.save_button.click()
+
+        with patch.object(AIModelDialog, "exec", edit):
+            window.ai_model_button.click()
+        self.assertEqual(window.ai_model_label.text(), "local-model")
+        self.assertEqual(self.window(configured=True).config, window.config)
+        self.assertEqual(window.config.base_url, "http://localhost:11434/v1")
+        self.assertEqual(window.config.api_key, "")
+
+        with patch.object(AIClient, "copilot", return_value=self.result("新模型结果")) as copilot:
+            window.finish_ai(window.meeting_session_id, window.background_revision, self.result("旧结果"), 1, old_ai)
+            self.wait_until(lambda: not window.ai_busy and window.last_analyzed_count == 1)
+            copilot.assert_called_once()
+        self.assertIn("新模型结果", window.action_body.text())
+
+    def test_model_connection_button_tests_unsaved_settings_and_reports_status(self):
+        import httpx
+        from main import AIModelDialog, OpenAI
+
+        window = self.window(configured=True)
+        old_ai = window.ai
+        dialog = AIModelDialog(window.config, window)
+        self.addCleanup(dialog.close)
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            if len(requests) == 1:
+                return httpx.Response(401, json={"error": {"message": "Invalid key: draft-key"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+        dialog.model.clear()
+        dialog.test_button.click()
+        self.assertIn("模型 ID", dialog.test_status.text())
+        self.assertFalse(dialog.test_timer.isActive())
+
+        dialog.base_url.setText("https://provider.example/v1")
+        dialog.api_key.setText("draft-key")
+        dialog.model.setText("draft-model")
+        with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+            with patch("main.OpenAI", side_effect=lambda **kwargs: OpenAI(http_client=transport, **kwargs)):
+                dialog.test_button.click()
+                self.assertEqual(dialog.test_status.property("state"), "pending")
+                self.assertFalse(dialog.test_button.isEnabled())
+                self.wait_until(dialog.test_button.isEnabled)
+                self.assertEqual(dialog.test_status.property("state"), "error")
+                self.assertIn("HTTP 401", dialog.test_status.text())
+                self.assertNotIn("draft-key", dialog.test_status.text())
+
+                dialog.api_key.setText("corrected-key")
+                self.assertTrue(dialog.test_status.isHidden())
+                dialog.test_button.click()
+                self.wait_until(dialog.test_button.isEnabled)
+                self.assertEqual(dialog.test_status.property("state"), "success")
+
+        first, second = requests
+        self.assertEqual(str(first.url), "https://provider.example/v1/chat/completions")
+        self.assertEqual(first.headers["Authorization"], "Bearer draft-key")
+        self.assertEqual(second.headers["Authorization"], "Bearer corrected-key")
+        self.assertEqual(json.loads(second.content)["model"], "draft-model")
+        self.assertEqual(json.loads(second.content)["messages"][-1]["content"], "Reply with OK.")
+        self.assertIs(window.ai, old_ai)
+        self.assertFalse(window.ai_settings_path.exists())
 
     def test_minimum_size_background_entry_and_editor_fit(self):
         from main import BackgroundDialog
